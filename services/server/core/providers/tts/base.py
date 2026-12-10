@@ -6,12 +6,11 @@ import queue
 import asyncio
 import threading
 import traceback
-import concurrent.futures
 
 from core.utils import p3
 from datetime import datetime
 from core.utils import textUtils
-from typing import Callable, Any
+from typing import Callable, Any, Optional
 from abc import ABC, abstractmethod
 from config.logger import setup_logging
 from core.utils import opus_encoder_utils
@@ -107,7 +106,6 @@ class TTSProviderBase(ABC):
             ";",
             "：",
         )
-        self.tts_stop_request = False
         self.processed_chars = 0
         self.is_first_sentence = True
 
@@ -375,7 +373,6 @@ class TTSProviderBase(ABC):
         if self.conn.client_abort or message.sentence_id != self.conn.sentence_id:
             return True
         self.current_sentence_id = message.sentence_id
-        self.tts_stop_request = False
         self.processed_chars = 0
         self.tts_text_buff = []
         self.is_first_sentence = True
@@ -399,15 +396,16 @@ class TTSProviderBase(ABC):
                     continue
                 if message.sentence_type == SentenceType.FIRST:
                     self.current_sentence_id = message.sentence_id
-                    self.tts_stop_request = False
                     self.processed_chars = 0
                     self.tts_text_buff = []
                     self.is_first_sentence = True
                     self.tts_audio_first_sentence = True
                 elif ContentType.TEXT == message.content_type:
                     self.tts_text_buff.append(message.content_detail)
-                    segment_text = self._get_segment_text()
-                    if segment_text:
+                    while True:
+                        segment_text = self._get_segment_text()
+                        if not segment_text:
+                            break
                         self.to_tts_stream(segment_text, opus_handler=self.handle_opus)
                 elif ContentType.FILE == message.content_type:
                     self._process_remaining_text_stream(opus_handler=self.handle_opus)
@@ -436,11 +434,9 @@ class TTSProviderBase(ABC):
         enqueue_audio = []
         while not self.conn.stop_event.is_set():
             text = None
-            item_received = False
             try:
                 try:
                     item = self.tts_audio_queue.get(timeout=0.1)
-                    item_received = True
                     if len(item) == 4:
                         sentence_type, audio_datas, text, sentence_id = item
                     else:
@@ -491,9 +487,6 @@ class TTSProviderBase(ABC):
 
             except Exception as e:
                 logger.bind(tag=TAG).error(f"audio_play_priority_thread: {text} {e}")
-            finally:
-                if item_received:
-                    self.tts_audio_queue.task_done()
 
     async def start_session(self, session_id):
         pass
@@ -507,11 +500,93 @@ class TTSProviderBase(ABC):
         if hasattr(self, "ws") and self.ws:
             await self.ws.close()
 
-    def _get_segment_text(self):
+    # 右引号/右括号，以及它们对应的左侧符号
+    _QUOTE_PAIRS = (
+        ("「", "」"),
+        ("『", "』"),
+        ("“", "”"),
+        ('"', '"'),
+        ("（", "）"),
+        ("《", "》"),
+        ("«", "»"),
+        ("„", "“"),
+        ("【", "】"),
+        ("〈", "〉"),
+        ("［", "］"),
+        ("[", "]"),
+    )
+    # 注意：“（U+201C）有双重语义：中文里是开引号（对应 ”），
+    # 德语 „…“ 里是闭引号；二者冲突时计数法无法兼顾，
+    # 德语句子的切分只能靠“不平衡就顺延”保守处理（最终由 flush 兜底）。
+    _CLOSERS = '」』”》）"»“】〉］]'
+    _QUOTE_CHARS = "".join(ch for pair in _QUOTE_PAIRS for ch in pair)
+    # 数字内部的分隔符不是句末：1,280 / 1，280 的逗号，15：30 的冒号。
+    _NUMERIC_COMMAS = frozenset(",，")
+    _NUMERIC_COLONS = frozenset("：")
+
+    @classmethod
+    def _is_numeric_separator(cls, text: str, index: int) -> bool:
+        """数字里的逗号、冒号不能当断句点。
+
+        千分位（1,280、1，280）和时刻（15：30）要留在同一段里交给 TTS。
+        分隔符紧跟在数字后面、后一个字符还没到时也先不切，避免流式把
+        1,280 切成「1」；后一个字符到达后，只有数字才确认它是数字分隔符。
+        """
+        if index <= 0 or not text[index - 1].isdigit():
+            return False
+        ch = text[index]
+        if ch not in cls._NUMERIC_COMMAS and ch not in cls._NUMERIC_COLONS:
+            return False
+        return index + 1 >= len(text) or text[index + 1].isdigit()
+
+    @classmethod
+    def _quote_safe_cut(cls, text: str, pos: int, punctuations) -> int:
+        """避免在引号内切分（如 「わぁ！」って / “好！”他说）。
+
+        候选位置之后紧跟的右引号和句末标点一并带走；若候选位于未闭合的引号内，
+        或右引号后句子还在继续，则顺延到下一个标点；都不安全时返回 -1，等待更多文本。
+        """
+        if not any(ch in cls._QUOTE_CHARS for ch in text):
+            # 全文不含引号/括号：不存在未闭合引号，右引号也无需携带，候选位置必然安全
+            return pos
+        candidates = [pos] + [
+            i
+            for i, ch in enumerate(text)
+            if i > pos and ch in punctuations and not cls._is_numeric_separator(text, i)
+        ]
+        for candidate in candidates:
+            end = candidate + 1
+            carried_closer = False
+            while end < len(text) and (
+                text[end] in cls._CLOSERS or text[end] in punctuations
+            ):
+                if text[end] in cls._CLOSERS:
+                    carried_closer = True
+                end += 1
+            segment = text[:end]
+            # 前后配对的引号（「」等）用计数差检测；前后同符的引号（"）用奇偶检测
+            balanced = True
+            for opener, closer in cls._QUOTE_PAIRS:
+                n_open = segment.count(opener)
+                if opener == closer:
+                    if n_open % 2:
+                        balanced = False
+                        break
+                elif n_open > segment.count(closer):
+                    balanced = False
+                    break
+            if not balanced:
+                continue
+            if carried_closer and (end == len(text) or not text[end].isspace()):
+                # 右引号之后句子还在继续（「…」って、“…”他说），或暂时看不到后文
+                continue
+            return end - 1
+        return -1
+
+    def _get_segment_text(self) -> Optional[str]:
         # 合并当前全部文本并处理未分割部分
         full_text = "".join(self.tts_text_buff)
         current_text = full_text[self.processed_chars :]  # 从未处理的位置开始
-        last_punct_pos = -1
 
         # 根据是否是第一句话选择不同的标点符号集合
         punctuations_to_use = (
@@ -520,15 +595,22 @@ class TTSProviderBase(ABC):
             else self.punctuations
         )
 
-        for punct in punctuations_to_use:
-            pos = current_text.rfind(punct)
-            if (pos != -1 and last_punct_pos == -1) or (
-                pos != -1 and pos < last_punct_pos
+        # 取最早的合法句末作为切分点
+        first_punct_pos = -1
+        for i, ch in enumerate(current_text):
+            if ch in punctuations_to_use and not self._is_numeric_separator(
+                current_text, i
             ):
-                last_punct_pos = pos
+                first_punct_pos = i
+                break
 
-        if last_punct_pos != -1:
-            segment_text_raw = current_text[: last_punct_pos + 1]
+        cut_pos = -1
+        if first_punct_pos != -1:
+            cut_pos = self._quote_safe_cut(
+                current_text, first_punct_pos, punctuations_to_use
+            )
+        if cut_pos != -1:
+            segment_text_raw = current_text[: cut_pos + 1]
             segment_text = textUtils.get_string_no_punctuation_or_emoji(
                 segment_text_raw
             )
@@ -538,10 +620,6 @@ class TTSProviderBase(ABC):
             if self.is_first_sentence:
                 self.is_first_sentence = False
 
-            return segment_text
-        elif self.tts_stop_request and current_text:
-            segment_text = current_text
-            self.is_first_sentence = True  # 重置标志
             return segment_text
         else:
             return None
@@ -661,3 +739,6 @@ class TTSProviderBase(ABC):
     def reset_stream_state(self):
         """重置流式处理状态，用于会话开始时清理残留状态"""
         self._pending_prefix = ""
+        # 清理编码器中未满一帧的PCM残留
+        if getattr(self, "opus_encoder", None):
+            self.opus_encoder.reset_state()

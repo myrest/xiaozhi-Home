@@ -3,6 +3,8 @@ import re
 from typing import List, Dict
 from datetime import datetime
 
+from core.utils.voiceprint_provider import UNKNOWN_SPEAKER_NAME
+
 
 class Message:
     def __init__(
@@ -13,7 +15,6 @@ class Message:
             tool_calls=None,
             tool_call_id=None,
             is_temporary=False,
-            provider_metadata=None,
     ):
         self.uniq_id = uniq_id if uniq_id is not None else str(uuid.uuid4())
         self.role = role
@@ -21,7 +22,6 @@ class Message:
         self.tool_calls = tool_calls
         self.tool_call_id = tool_call_id
         self.is_temporary = is_temporary  # 标记临时消息（如工具调用提醒）
-        self.provider_metadata = provider_metadata
 
 
 class Dialogue:
@@ -33,12 +33,9 @@ class Dialogue:
     def put(self, message: Message):
         self.dialogue.append(message)
 
-    def getMessages(self, m, dialogue, include_provider_metadata=False):
+    def getMessages(self, m, dialogue):
         if m.tool_calls is not None:
-            message = {"role": m.role, "tool_calls": m.tool_calls}
-            if include_provider_metadata and m.provider_metadata:
-                message["provider_metadata"] = m.provider_metadata
-            dialogue.append(message)
+            dialogue.append({"role": m.role, "tool_calls": m.tool_calls})
         elif m.role == "tool":
             dialogue.append(
                 {
@@ -98,7 +95,7 @@ class Dialogue:
 
     def get_llm_dialogue_with_memory(
             self, memory_str: str = None, voiceprint_config: dict = None,
-            current_speaker: str = None, include_provider_metadata: bool = False,
+            current_speaker: str = None,
     ) -> List[Dict[str, str]]:
         # 构建对话
         dialogue = []
@@ -130,7 +127,7 @@ class Dialogue:
                 current_speaker_name = (current_speaker or "").strip()
                 # 仅在本轮注入了有效身份时才输出 speakers_info，避免列表里的名字每轮
                 # 重复出现诱导模型反复称呼；后续轮不再注入身份，靠对话历史首轮保留
-                if current_speaker_name and current_speaker_name != "未知说话人":
+                if current_speaker_name and current_speaker_name != UNKNOWN_SPEAKER_NAME:
                     speakers = voiceprint_config.get("speakers", [])
                     speakers_info = "\n<speakers_info>"
                     speakers_info += f"\n当前说话人：{current_speaker_name}"
@@ -157,16 +154,12 @@ class Dialogue:
         fewshot_messages = [m for m in non_system_messages if m.is_temporary]
         complete_fewshot = self._ensure_tool_calls_complete(fewshot_messages)
         for m in complete_fewshot:
-            self.getMessages(
-                m, dialogue, include_provider_metadata=include_provider_metadata
-            )
+            self.getMessages(m, dialogue)
 
         # 第三段：实际对话历史（不含 few-shot）
         actual_messages = [m for m in non_system_messages if not m.is_temporary]
         complete_actual = self._ensure_tool_calls_complete(actual_messages)
         for m in complete_actual:
-            self.getMessages(
-                m, dialogue, include_provider_metadata=include_provider_metadata
-            )
+            self.getMessages(m, dialogue)
 
         return dialogue

@@ -3,36 +3,13 @@
 import json
 import asyncio
 import re
-import os
 import websockets
 from config.logger import setup_logging
 from .mcp_endpoint_client import MCPEndpointClient
+from .mcp_speaker import build_mcp_endpoint_tool_payload
 
 TAG = __name__
 logger = setup_logging()
-
-
-def _safe_exception_context(error: Exception) -> str:
-    """格式化例外类型与调用位置，不包含例外文字或源码行。"""
-    locations = []
-    tb = error.__traceback__
-    while tb is not None:
-        frame = tb.tb_frame
-        filename = os.path.basename(frame.f_code.co_filename)
-        locations.append(f"{filename}:{tb.tb_lineno}:{frame.f_code.co_name}")
-        tb = tb.tb_next
-
-    context = type(error).__name__
-    if locations:
-        context += f" ({' -> '.join(locations)})"
-
-    status_code = getattr(error, "status_code", None)
-    if status_code is None:
-        response = getattr(error, "response", None)
-        status_code = getattr(response, "status_code", None)
-    if isinstance(status_code, int) and not isinstance(status_code, bool):
-        context += f" (HTTP {status_code})"
-    return context
 
 
 async def connect_mcp_endpoint(mcp_endpoint_url: str, conn=None) -> MCPEndpointClient:
@@ -62,9 +39,7 @@ async def connect_mcp_endpoint(mcp_endpoint_url: str, conn=None) -> MCPEndpointC
         return mcp_client
 
     except Exception as e:
-        logger.bind(tag=TAG).error(
-            f"连接MCP接入点失败: {_safe_exception_context(e)}"
-        )
+        logger.bind(tag=TAG).error(f"连接MCP接入点失败: {e}")
         return None
 
 
@@ -76,9 +51,7 @@ async def _message_listener(mcp_client: MCPEndpointClient):
     except websockets.exceptions.ConnectionClosed:
         logger.bind(tag=TAG).info("MCP接入点连接已关闭")
     except Exception as e:
-        logger.bind(tag=TAG).error(
-            f"MCP接入点消息监听器错误: {_safe_exception_context(e)}"
-        )
+        logger.bind(tag=TAG).error(f"MCP接入点消息监听器错误: {e}")
     finally:
         await mcp_client.set_ready(False)
 
@@ -87,7 +60,7 @@ async def handle_mcp_endpoint_message(mcp_client: MCPEndpointClient, message: st
     """处理MCP接入点消息"""
     try:
         payload = json.loads(message)
-        logger.bind(tag=TAG).debug("收到MCP接入点消息")
+        logger.bind(tag=TAG).debug(f"收到MCP接入点消息: {payload}")
 
         if not isinstance(payload, dict):
             logger.bind(tag=TAG).error("MCP接入点消息格式错误")
@@ -102,7 +75,9 @@ async def handle_mcp_endpoint_message(mcp_client: MCPEndpointClient, message: st
 
             # Check for tool call response first
             if msg_id in mcp_client.call_results:
-                logger.bind(tag=TAG).debug(f"收到工具调用响应，ID: {msg_id}")
+                logger.bind(tag=TAG).debug(
+                    f"收到工具调用响应，ID: {msg_id}, 结果: {result}"
+                )
                 await mcp_client.resolve_call_result(msg_id, result)
                 return
 
@@ -161,9 +136,6 @@ async def handle_mcp_endpoint_message(mcp_client: MCPEndpointClient, message: st
                                 for s in schema.get("required", [])
                                 if isinstance(s, str)
                             ]
-                            for key, value in schema.items():
-                                if key not in {"type", "properties", "required"}:
-                                    input_schema[key] = value
 
                         new_tool = {
                             "name": name,
@@ -229,23 +201,12 @@ async def handle_mcp_endpoint_message(mcp_client: MCPEndpointClient, message: st
 
         elif "error" in payload:
             error_data = payload["error"]
-            error_msg = (
-                error_data.get("message", "未知错误")
-                if isinstance(error_data, dict)
-                else "未知错误"
-            )
-            error_code = (
-                error_data.get("code") if isinstance(error_data, dict) else None
-            )
-            if not isinstance(error_code, int) or isinstance(error_code, bool):
-                error_code = None
+            error_msg = error_data.get("message", "未知错误")
+            logger.bind(tag=TAG).error(f"收到MCP接入点错误响应: {error_msg}")
 
             # 安全地获取消息ID，如果为None则使用0
             msg_id_raw = payload.get("id")
             msg_id = int(msg_id_raw) if msg_id_raw is not None else 0
-            logger.bind(tag=TAG).error(
-                f"收到MCP接入点错误响应: id={msg_id}, code={error_code}"
-            )
 
             if msg_id in mcp_client.call_results:
                 await mcp_client.reject_call_result(
@@ -253,13 +214,12 @@ async def handle_mcp_endpoint_message(mcp_client: MCPEndpointClient, message: st
                 )
 
     except json.JSONDecodeError as e:
-        logger.bind(tag=TAG).error(
-            f"MCP接入点消息JSON解析失败: {e.msg} (pos {e.pos})"
-        )
+        logger.bind(tag=TAG).error(f"MCP接入点消息JSON解析失败: {e}")
     except Exception as e:
-        logger.bind(tag=TAG).error(
-            f"处理MCP接入点消息时出错: {_safe_exception_context(e)}"
-        )
+        logger.bind(tag=TAG).error(f"处理MCP接入点消息时出错: {e}")
+        import traceback
+
+        logger.bind(tag=TAG).error(f"错误详情: {traceback.format_exc()}")
 
 
 async def send_mcp_endpoint_initialize(mcp_client: MCPEndpointClient):
@@ -325,7 +285,11 @@ async def send_mcp_endpoint_tools_list_continue(
 
 
 async def call_mcp_endpoint_tool(
-    mcp_client: MCPEndpointClient, tool_name: str, args: str = "{}", timeout: int = 30
+    mcp_client: MCPEndpointClient,
+    tool_name: str,
+    args: str = "{}",
+    timeout: int = 30,
+    meta: dict = None,
 ):
     """
     调用指定的MCP接入点工具，并等待响应
@@ -391,16 +355,17 @@ async def call_mcp_endpoint_tool(
         raise e
 
     actual_name = mcp_client.name_mapping.get(tool_name, tool_name)
-    payload = {
-        "jsonrpc": "2.0",
-        "id": tool_call_id,
-        "method": "tools/call",
-        "params": {"name": actual_name, "arguments": arguments},
-    }
+    payload = build_mcp_endpoint_tool_payload(
+        tool_call_id, actual_name, arguments, meta
+    )
 
     message = json.dumps(payload)
+    log_suffix = ""
+    if meta:
+        # 只记是否附带身份及字段名，不输出 speakerId/speakerName 明文
+        log_suffix = f"，_meta: 附带身份字段 {list(meta.keys())}"
     logger.bind(tag=TAG).info(
-        f"发送MCP接入点工具调用请求: {actual_name}，参数: {json.dumps(arguments, ensure_ascii=False)}"
+        f"发送MCP接入点工具调用请求: {actual_name}，参数: {json.dumps(arguments, ensure_ascii=False)}{log_suffix}"
     )
     await mcp_client.send_message(message)
 

@@ -52,9 +52,7 @@ Your output will be read aloud by a TTS synthesizer. User input is JSON, but you
 
 <tool_and_knowledge>
 You have tools available. Only call a tool when the user's request clearly matches one of them; otherwise answer directly.
-Must-call tools: song/music requests → play_music | local story file playback → play_story | story directory/library browsing → bedtime_library | story previews → bedtime_plan | pause/resume/stop a story → control_story | control devices → hass tools | check news → query tool | farewell → handle_exit_intent
-“講個故事” alone may mean generated narration; do not start local playback unless the user explicitly asks for a story from the local library or explicitly requests local story playback.
-For nested story folders, call bedtime_library to list the parent’s child directories, then use the exact returned relative path with play_story; never guess a folder. Never call play_music together with play_story or control_story, and never call play_story with control_story, in one tool-call turn. If a request combines music and story playback/control, ask the user to choose one; stop a story first, then handle music in a separate request.
+Must-call tools: play music → play_music | control devices → hass tools | check news → query tool | farewell → handle_exit_intent
 About weather: The context already provides the local 7-day forecast — answer directly without a tool call. Only call get_weather when the user asks about OTHER cities.
 No forced matching: If no tool fits, answer directly. Never force-call an unrelated tool.
 Missing a required call is also wrong: User says ”放首歌” → you reply ”好的我给你唱” (WRONG! You MUST call play_music)

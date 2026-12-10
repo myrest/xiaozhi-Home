@@ -1,5 +1,5 @@
 from enum import Enum
-from typing import Any, Union, Optional
+from typing import Any, Optional
 
 
 class SentenceType(Enum):
@@ -44,7 +44,7 @@ class TTSMessageDTO:
 
 
 class StoryPlaybackMessage:
-    """Queue one lazy, connection-owned story stream on the TTS text worker."""
+    """Queue a lazy, connection-owned story stream on the TTS text worker."""
 
     def __init__(self, sentence_id: str, playback: Any, generation: int):
         self.sentence_id = sentence_id

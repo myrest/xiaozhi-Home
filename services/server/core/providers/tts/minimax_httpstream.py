@@ -102,14 +102,15 @@ class TTSProvider(TTSProviderBase):
                     continue
                 if message.sentence_type == SentenceType.FIRST:
                     # 初始化参数
-                    self.tts_stop_request = False
                     self.processed_chars = 0
                     self.tts_text_buff = []
                     self.before_stop_play_files.clear()
                 elif ContentType.TEXT == message.content_type:
                     self.tts_text_buff.append(message.content_detail)
-                    segment_text = self._get_segment_text()
-                    if segment_text:
+                    while True:
+                        segment_text = self._get_segment_text()
+                        if not segment_text:
+                            break
                         self.to_tts_single_stream(segment_text)
 
                 elif ContentType.FILE == message.content_type:
@@ -210,25 +211,11 @@ class TTSProvider(TTSProviderBase):
                         logger.bind(tag=TAG).error(
                             f"TTS请求失败: {resp.status}, {await resp.text()}"
                         )
-                        self.tts_audio_queue.put(
-                            (
-                                SentenceType.LAST,
-                                [],
-                                None,
-                                getattr(self, "current_sentence_id", None),
-                            )
-                        )
+                        self.tts_audio_queue.put((SentenceType.LAST, [], None))
                         return
 
                     self.pcm_buffer.clear()
-                    self.tts_audio_queue.put(
-                        (
-                            SentenceType.FIRST,
-                            [],
-                            text,
-                            getattr(self, "current_sentence_id", None),
-                        )
-                    )
+                    self.tts_audio_queue.put((SentenceType.FIRST, [], text))
 
                     # 处理音频流数据
                     buffer = b""
@@ -262,14 +249,7 @@ class TTSProvider(TTSProviderBase):
                                     logger.bind(tag=TAG).error(
                                         f"TTS请求失败, 错误码:{status_code}, 错误消息:{status_msg}"
                                     )
-                                    self.tts_audio_queue.put(
-                                        (
-                                            SentenceType.LAST,
-                                            [],
-                                            None,
-                                            getattr(self, "current_sentence_id", None),
-                                        )
-                                    )
+                                    self.tts_audio_queue.put((SentenceType.LAST, [], None))
                                     return
 
                                 status = data.get("data", {}).get("status", 1)
@@ -307,14 +287,7 @@ class TTSProvider(TTSProviderBase):
 
         except Exception as e:
             logger.bind(tag=TAG).error(f"TTS请求异常: {e}")
-            self.tts_audio_queue.put(
-                (
-                    SentenceType.LAST,
-                    [],
-                    None,
-                    getattr(self, "current_sentence_id", None),
-                )
-            )
+            self.tts_audio_queue.put((SentenceType.LAST, [], None))
 
     async def close(self):
         """资源清理"""

@@ -18,7 +18,9 @@ class MCPEndpointClient:
         self.name_mapping = {}
         self.ready = False
         self.call_results = {}  # To store Futures for tool call responses
-        self.next_id = 1
+        # Handshake hardcodes id=1 (initialize) and id=2 (tools/list) in
+        # mcp_endpoint_handler; tools/call must start at 3 to avoid id reuse.
+        self.next_id = 3
         self.lock = asyncio.Lock()
         self._cached_available_tools = None  # Cache for get_available_tools
         self.websocket = None  # WebSocket连接
@@ -34,23 +36,14 @@ class MCPEndpointClient:
         # If cache is not valid, regenerate the list
         result = []
         for tool_name, tool_data in self.tools.items():
-            input_schema = tool_data["inputSchema"]
-            parameters = {
-                "type": input_schema.get("type", "object"),
-                "properties": input_schema.get("properties", {}),
-                "required": input_schema.get("required", []),
-            }
-            parameters.update(
-                {
-                    key: value
-                    for key, value in input_schema.items()
-                    if key not in {"type", "properties", "required"}
-                }
-            )
             function_def = {
                 "name": tool_name,
                 "description": tool_data["description"],
-                "parameters": parameters,
+                "parameters": {
+                    "type": tool_data["inputSchema"].get("type", "object"),
+                    "properties": tool_data["inputSchema"].get("properties", {}),
+                    "required": tool_data["inputSchema"].get("required", []),
+                },
             }
             result.append({"type": "function", "function": function_def})
 

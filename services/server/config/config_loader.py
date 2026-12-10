@@ -2,8 +2,6 @@ import os
 import asyncio
 import yaml
 from collections.abc import Mapping
-from urllib.parse import urlsplit, urlunsplit
-
 from config.manage_api_client import (
     init_service,
     get_server_config,
@@ -17,33 +15,6 @@ from config.manage_api_client import (
 def get_project_dir():
     """获取项目根目录"""
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + "/"
-
-def _apply_local_mcp_endpoint(config):
-    endpoint_file = os.environ.get("XIAOZHI_MCP_ENDPOINT_FILE")
-    if not endpoint_file:
-        return
-    try:
-        with open(endpoint_file, encoding="utf-8") as file:
-            endpoint = file.read().strip()
-    except OSError:
-        endpoint = ""
-    config["mcp_endpoint"] = (
-        endpoint if endpoint.startswith(("ws://", "wss://")) else ""
-    )
-
-
-def mcp_endpoint_call_url(endpoint):
-    """将MCP服务端路由转换为客户端调用路由。"""
-    if not isinstance(endpoint, str):
-        return endpoint
-    try:
-        parsed = urlsplit(endpoint)
-    except ValueError:
-        return endpoint
-    if parsed.scheme not in ("ws", "wss") or not parsed.path.endswith("/mcp/"):
-        return endpoint
-    call_path = parsed.path[:-len("/mcp/")] + "/call/"
-    return urlunsplit(parsed._replace(path=call_path))
 
 
 def read_config(config_path):
@@ -73,7 +44,6 @@ async def load_config():
     else:
         # 合并配置
         config = merge_configs(default_config, custom_config)
-    _apply_local_mcp_endpoint(config)
     # 初始化目录
     ensure_directories(config)
 
@@ -98,26 +68,15 @@ async def get_config_from_api_async(config):
         "secret": config["manager-api"].get("secret", ""),
     }
     auth_enabled = config_data.get("server", {}).get("auth", {}).get("enabled", False)
-    # Local network bindings remain local; MQTT credentials and Gateway endpoints
-    # originate in Manager system parameters unless explicitly overridden locally.
+    # server的配置以本地为准
     if config.get("server"):
-        api_server = config_data.get("server", {})
-        local_server = config["server"]
-        server_config = {
-            "ip": local_server.get("ip", ""),
-            "port": local_server.get("port", ""),
-            "http_port": local_server.get("http_port", ""),
-            "vision_explain": local_server.get("vision_explain", ""),
-            "auth_key": local_server.get("auth_key", ""),
+        config_data["server"] = {
+            "ip": config["server"].get("ip", ""),
+            "port": config["server"].get("port", ""),
+            "http_port": config["server"].get("http_port", ""),
+            "vision_explain": config["server"].get("vision_explain", ""),
+            "auth_key": config["server"].get("auth_key", ""),
         }
-        for key in ("mqtt_gateway", "mqtt_manager_api", "mqtt_signature_key"):
-            local_value = local_server.get(key)
-            server_config[key] = (
-                local_value
-                if local_value not in (None, "", "null")
-                else api_server.get(key)
-            )
-        config_data["server"] = server_config
     config_data["server"]["auth"] = {"enabled": auth_enabled}
     # 如果服务器没有prompt_template，则从本地配置读取
     if not config_data.get("prompt_template"):
@@ -144,10 +103,6 @@ async def get_private_config_from_api(config, device_id, client_id):
     private_config = agent_result if not isinstance(agent_result, Exception) else {}
     if correct_words:
         private_config["correct_words"] = correct_words
-    _apply_local_mcp_endpoint(private_config)
-    endpoint = private_config.get("mcp_endpoint")
-    if isinstance(endpoint, str):
-        private_config["mcp_endpoint"] = mcp_endpoint_call_url(endpoint)
     return private_config
 
 

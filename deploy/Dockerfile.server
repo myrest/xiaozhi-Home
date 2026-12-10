@@ -1,4 +1,4 @@
-FROM ghcr.nju.edu.cn/xinnan-tech/xiaozhi-esp32-server:server_latest@sha256:064f976394623144d77fb61e1cd1b7ecf985fb18e822b5ba10f9be83dacbeffc
+FROM ghcr.io/xinnan-tech/xiaozhi-esp32-server:server_latest@sha256:cececd7752e00e044bf9f099751a140834053573bbe6dd55ecbcedcb20c19c25
 
 WORKDIR /opt/xiaozhi-esp32-server
 COPY services/server/ ./
