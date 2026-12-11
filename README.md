@@ -45,7 +45,7 @@ docker compose -f deploy/compose.yaml --profile bootstrap run --build --rm --no-
 
 設備設定使用 OTA `http://<host>:16001/xiaozhi/ota/`（保留結尾斜線）；直接 WebSocket 為 `ws://<host>:16000/xiaozhi/v1/`。視覺分析路徑是 `/mcp/vision/explain`。
 
-Dockerfile 的 base image 使用 digest；manager 使用 `npm ci` 與 Maven；MCP 使用已鎖定的 pip dependencies。Server Python dependencies 隨鎖定的 upstream server base image 提供。`sync-upstream.sh` 暫時停用：原有 rsync 方式會覆蓋本地 server 修改；需先建立並驗證 Git 上游整合基準。
+Dockerfile 的 base image 使用 digest；manager 使用 `npm ci` 與 Maven；MCP 使用已鎖定的 pip dependencies。更新 server 前先提交所有工作並執行 `./sync-upstream.sh`；腳本將官方 server 歷史合併到 `services/server`，遇到衝突時須解決或執行 `git merge --abort`。更新後先測試，再部署。
 
 ## 備份與還原
 

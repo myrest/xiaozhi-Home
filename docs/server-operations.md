@@ -42,6 +42,12 @@ docker exec -it xiaozhi-esp32-server tail -f /opt/xiaozhi-esp32-server/tmp/serve
 
 Check OTA reachability with `curl -i http://<host>:16001/xiaozhi/ota/`. The browser should use the manager URL; the voice endpoint is WebSocket-only.
 
+## Updating the upstream server
+
+The server tree is linked to upstream `f7374a34765c994c5532e5b4141bb34117f19967` (split commit `5b19d7094ea664ef92f3658dcddbc5ccafbfb88b`). The initial history merge retained the existing tree, including all local differences; it did not replace it with the upstream tree.
+
+Configure the official remote once per clone: `git remote add upstream https://github.com/xinnan-tech/xiaozhi-esp32-server.git`. With a clean working tree, run `./sync-upstream.sh` to fetch and merge upstream server history. A conflict leaves the merge for review; use `git merge --abort` to cancel it. A successful merge changes source only: run focused checks, then rebuild and deploy separately. To roll back a deployed update, restore the previous tested image or revert the merge commit and rebuild.
+
 ## Gemini tool-call failures
 
 The server's Gemini provider uses `google-genai==2.24.0` and preserves each tool call's `thought_signature` when replaying the tool result. Keep the SDK pin in `services/server/requirements.txt` and `deploy/Dockerfile.server` aligned.

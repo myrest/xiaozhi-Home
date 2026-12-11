@@ -1,6 +1,32 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-printf '%s\n' 'Upstream sync is disabled: the rsync workflow can overwrite local server changes.' >&2
-printf '%s\n' 'Use Git-based upstream integration after establishing and verifying its baseline.' >&2
-exit 1
+ROOT="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
+TARGET="${1:-main}"
+if [[ -n "$(git -C "$ROOT" status --porcelain)" ]]; then
+  printf '%s\n' 'Commit or stash all work before syncing upstream.' >&2
+  exit 1
+fi
+if ! git -C "$ROOT" remote get-url upstream >/dev/null 2>&1; then
+  printf '%s\n' 'Missing upstream remote; add the official xiaozhi-esp32-server repository.' >&2
+  exit 1
+fi
+
+git -C "$ROOT" fetch upstream "$TARGET"
+upstream_commit="$(git -C "$ROOT" rev-parse FETCH_HEAD^{commit})"
+temp_dir="$(mktemp -d)"
+cleanup() {
+  git -C "$ROOT" worktree remove --force "$temp_dir" >/dev/null 2>&1 || true
+  rmdir "$temp_dir" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+git -C "$ROOT" worktree add --detach --no-checkout "$temp_dir" "$upstream_commit"
+mkdir -p "$temp_dir/main/xiaozhi-server"
+split_commit="$(git -C "$temp_dir" subtree split --prefix=main/xiaozhi-server "$upstream_commit")"
+printf 'Merging upstream %s (server history %s) into services/server.\n' "$upstream_commit" "$split_commit"
+if ! git -C "$ROOT" subtree merge --prefix=services/server "$split_commit"; then
+  printf '%s\n' 'Upstream merge failed or has conflicts. Inspect git status; resolve or run git merge --abort.' >&2
+  exit 1
+fi
+printf '%s\n' 'Upstream merge complete. Review and test before deploying.'
