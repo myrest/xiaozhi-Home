@@ -49,3 +49,15 @@ The server's Gemini provider uses `google-genai==2.24.0` and preserves each tool
 If a log shows an MCP tool succeeded immediately before `Function call is missing a thought_signature`, the MCP response already returned; inspect the Gemini provider history/replay and rebuild the server image with `./scripts/deploy.sh`. Rebuilding only the MCP image does not apply this fix. An MCP call that itself exceeds its endpoint timeout is a separate failure mode.
 
 Both MCP processes intentionally use the same private `tool_endpoint` file. The endpoint is pinned at [`0f9302f327100fb976c7bdea6e4ebbb8ebdb5787`](https://github.com/xinnan-tech/mcp-endpoint-server/tree/0f9302f327100fb976c7bdea6e4ebbb8ebdb5787): its [`ConnectionManager`](https://github.com/xinnan-tech/mcp-endpoint-server/blob/0f9302f327100fb976c7bdea6e4ebbb8ebdb5787/src/core/connection_manager.py) stores multiple MCP connections per agent, aggregates `tools/list` results, and finds the owning connection by tool name; its [`WebSocketHandler`](https://github.com/xinnan-tech/mcp-endpoint-server/blob/0f9302f327100fb976c7bdea6e4ebbb8ebdb5787/src/handlers/websocket_handler.py) routes `tools/call` to that connection. Bedtime MCP tools are discovered in a fresh device session after the service connects.
+
+## Bedtime story playback
+
+`bedtime-mcp-playback` provides the story library, planning, and completion data tools; it does not stream audio. `play_story` and `control_story` are XiaoZhi server plugins because playback must use the active device connection's TTS queue. The server exposes these plugins when the bedtime MCP endpoint has both `bedtime_plan` and `bedtime_complete`, and hides those two internal MCP tools from the model so planning cannot be mistaken for playback or completion.
+
+If a requested name is a parent directory with multiple subseries, playback must ask for a specific child rather than treating the parent as an audio file. The MCP plan returns the child names; the server reports that selection prompt to the model.
+
+If logs show `bedtime_plan` or `bedtime_complete` called directly without story audio, rebuild the server (not the MCP container): `docker compose -f deploy/compose.yaml up -d --build xiaozhi-esp32-server`.
+
+If `play_story` returns that audio is queued and reports a playback error about 30 seconds later, check that the TTS audio sender balances each queue `get()` with `task_done()`. Story playback waits for `tts_audio_queue.unfinished_tasks` to reach zero before streaming.
+
+`play_story` defaults `bedtime` to `false`; pass `bedtime: true` to append sleep music after the story.

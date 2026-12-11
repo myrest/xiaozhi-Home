@@ -1,15 +1,17 @@
-import os, json, uuid
+import base64
+import json
+import os
+import uuid
 from types import SimpleNamespace
 from typing import Any, Dict, List
 
 import requests
-from google import generativeai as genai
-from google.generativeai import types, GenerationConfig
+from google import genai
+from google.genai import types
 
 from core.providers.llm.base import LLMProviderBase
 from core.utils.util import check_model_key
 from config.logger import setup_logging
-from google.generativeai.types import GenerateContentResponse
 from requests import RequestException
 
 log = setup_logging()
@@ -30,7 +32,7 @@ _GEMINI_SCHEMA_FIELD_NAMES = {
 
 
 def _gemini_compatible_schema(schema: Any) -> Any:
-    """Map JSON Schema to fields supported by google-generativeai's proto."""
+    """Map JSON Schema to fields supported by google-genai."""
     if not isinstance(schema, dict):
         return schema
 
@@ -115,22 +117,19 @@ class LLMProvider(LLMProviderBase):
 
         if http_proxy or https_proxy:
             log.bind(tag=TAG).info(
-                f"检测到Gemini代理配置，开始测试代理连通性和设置代理环境..."
+                "检测到Gemini代理配置，开始测试代理连通性和设置代理环境..."
             )
             setup_proxy_env(http_proxy, https_proxy)
             log.bind(tag=TAG).info(
                 f"Gemini 代理设置成功 - HTTP: {http_proxy}, HTTPS: {https_proxy}"
             )
-        # 配置API密钥
-        genai.configure(api_key=self.api_key)
 
-        # 设置请求超时（秒）
-        self.timeout = cfg.get("timeout", 120)  # 默认120秒
-
-        # 创建模型实例
-        self.model = genai.GenerativeModel(self.model_name)
-
-        self.gen_cfg = GenerationConfig(
+        self.timeout = cfg.get("timeout", 120)
+        self.client = genai.Client(
+            api_key=self.api_key,
+            http_options=types.HttpOptions(timeout=int(self.timeout * 1000)),
+        )
+        self.gen_cfg = types.GenerateContentConfig(
             temperature=0.7,
             top_p=0.9,
             top_k=40,
@@ -156,7 +155,13 @@ class LLMProvider(LLMProviderBase):
             )
         ]
 
-    # Gemini文档提到，无需维护session-id，直接用dialogue拼接而成
+    @staticmethod
+    def _decode_thought_signature(signature: str | bytes | None) -> bytes | None:
+        if isinstance(signature, str):
+            return base64.b64decode(signature)
+        return signature
+
+    # Gemini requests are stateless; reconstruct the conversation from dialogue.
     def response(self, session_id, dialogue, **kwargs):
         yield from self._generate(dialogue, None)
 
@@ -165,87 +170,106 @@ class LLMProvider(LLMProviderBase):
 
     def _generate(self, dialogue, tools):
         role_map = {"assistant": "model", "user": "user"}
-        contents: list = []
-        # 拼接对话
-        for m in dialogue:
-            r = m["role"]
+        contents = []
+        tool_names_by_id = {}
+        for message in dialogue:
+            role = message["role"]
 
-            if r == "assistant" and "tool_calls" in m:
-                tc = m["tool_calls"][0]
-                contents.append(
-                    {
-                        "role": "model",
-                        "parts": [
-                            {
-                                "function_call": {
-                                    "name": tc["function"]["name"],
-                                    "args": json.loads(tc["function"]["arguments"]),
-                                }
-                            }
-                        ],
-                    }
-                )
+            if role == "assistant" and "tool_calls" in message:
+                parts = []
+                for tool_call in message["tool_calls"]:
+                    function = tool_call["function"]
+                    call_id = tool_call.get("id")
+                    function_name = function["name"]
+                    if call_id:
+                        tool_names_by_id[call_id] = function_name
+                    parts.append(
+                        types.Part(
+                            function_call=types.FunctionCall(
+                                name=function_name,
+                                args=json.loads(function["arguments"]),
+                            ),
+                            thought_signature=self._decode_thought_signature(
+                                tool_call.get("thought_signature")
+                            ),
+                        )
+                    )
+                contents.append(types.Content(role="model", parts=parts))
                 continue
 
-            if r == "tool":
+            if role == "tool":
+                function_name = tool_names_by_id.get(message.get("tool_call_id"))
+                if not function_name:
+                    raise ValueError(
+                        "Gemini tool result has no matching function call in dialogue"
+                    )
                 contents.append(
-                    {
-                        "role": "model",
-                        "parts": [{"text": str(m.get("content", ""))}],
-                    }
+                    types.Content(
+                        role="user",
+                        parts=[
+                            types.Part(
+                                function_response=types.FunctionResponse(
+                                    name=function_name,
+                                    response={"result": str(message.get("content", ""))},
+                                )
+                            )
+                        ],
+                    )
                 )
                 continue
 
             contents.append(
-                {
-                    "role": role_map.get(r, "user"),
-                    "parts": [{"text": str(m.get("content", ""))}],
-                }
+                types.Content(
+                    role=role_map.get(role, "user"),
+                    parts=[types.Part(text=str(message.get("content", "")))],
+                )
             )
 
-        stream: GenerateContentResponse = self.model.generate_content(
+        config = (
+            self.gen_cfg.model_copy(update={"tools": tools})
+            if tools is not None
+            else self.gen_cfg
+        )
+        stream = self.client.models.generate_content_stream(
+            model=self.model_name,
             contents=contents,
-            generation_config=self.gen_cfg,
-            tools=tools,
-            stream=True,
-            timeout=self.timeout,
+            config=config,
         )
 
-        try:
-            for chunk in stream:
-                cand = chunk.candidates[0]
-                for part in cand.content.parts:
-                    # a) 函数调用-通常是最后一段话才是函数调用
-                    if getattr(part, "function_call", None):
-                        fc = part.function_call
-                        yield None, [
-                            SimpleNamespace(
-                                id=uuid.uuid4().hex,
-                                type="function",
-                                function=SimpleNamespace(
-                                    name=fc.name,
-                                    arguments=json.dumps(
-                                        dict(fc.args), ensure_ascii=False
-                                    ),
+        function_call_found = False
+        for chunk in stream:
+            for part in chunk.candidates[0].content.parts:
+                if getattr(part, "function_call", None):
+                    function_call = part.function_call
+                    signature = getattr(part, "thought_signature", None)
+                    yield None, [
+                        SimpleNamespace(
+                            id=uuid.uuid4().hex,
+                            type="function",
+                            thought_signature=(
+                                base64.b64encode(signature).decode("ascii")
+                                if signature
+                                else None
+                            ),
+                            function=SimpleNamespace(
+                                name=function_call.name,
+                                arguments=json.dumps(
+                                    dict(function_call.args), ensure_ascii=False
                                 ),
-                            )
-                        ]
-                        return
-                    # b) 普通文本
-                    if getattr(part, "text", None):
-                        yield part.text if tools is None else (part.text, None)
+                            ),
+                        )
+                    ]
+                    function_call_found = True
+                    break
+                if getattr(part, "text", None):
+                    yield part.text if tools is None else (part.text, None)
+            if function_call_found:
+                break
 
-        finally:
-            if tools is not None:
-                yield None, None  # function‑mode 结束，返回哑包
+        if tools is not None:
+            yield None, None
 
-    # 关闭stream，预留后续打断对话功能的功能方法，官方文档推荐打断对话要关闭上一个流，可以有效减少配额计费和资源占用
     @staticmethod
-    def _safe_finish_stream(stream: GenerateContentResponse):
-        if hasattr(stream, "resolve"):
-            stream.resolve()  # Gemini SDK version ≥ 0.5.0
-        elif hasattr(stream, "close"):
-            stream.close()  # Gemini SDK version < 0.5.0
-        else:
-            for _ in stream:  # 兜底耗尽
-                pass
+    def _safe_finish_stream(stream: Any):
+        if hasattr(stream, "close"):
+            stream.close()

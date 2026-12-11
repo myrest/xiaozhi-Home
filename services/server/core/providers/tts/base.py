@@ -434,9 +434,11 @@ class TTSProviderBase(ABC):
         enqueue_audio = []
         while not self.conn.stop_event.is_set():
             text = None
+            got_item = False
             try:
                 try:
                     item = self.tts_audio_queue.get(timeout=0.1)
+                    got_item = True
                     if len(item) == 4:
                         sentence_type, audio_datas, text, sentence_id = item
                     else:
@@ -487,6 +489,10 @@ class TTSProviderBase(ABC):
 
             except Exception as e:
                 logger.bind(tag=TAG).error(f"audio_play_priority_thread: {text} {e}")
+            finally:
+                if got_item:
+                    self.tts_audio_queue.task_done()
+
 
     async def start_session(self, session_id):
         pass

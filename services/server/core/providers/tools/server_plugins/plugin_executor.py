@@ -99,8 +99,16 @@ class ServerPluginExecutor(ToolExecutor):
         """获取所有注册的服务端插件工具"""
         tools = {}
 
-        # 获取必要的函数
         necessary_functions = ["handle_exit_intent", "get_lunar"]
+
+        # Bedtime planning lives in MCP, but audio playback must run through this
+        # connection's TTS queue. Expose its server-local controls when MCP can plan.
+        mcp_client = getattr(self.conn, "mcp_endpoint_client", None)
+        if mcp_client and all(
+            mcp_client.has_tool(name)
+            for name in ("bedtime_plan", "bedtime_complete")
+        ):
+            necessary_functions.extend(["play_story", "control_story"])
 
         # 获取配置中的函数
         config_functions = self.config["Intent"][

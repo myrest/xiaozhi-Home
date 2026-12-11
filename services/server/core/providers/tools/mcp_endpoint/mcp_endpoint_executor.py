@@ -11,6 +11,8 @@ from .mcp_speaker import should_forward_speaker, speaker_call_meta
 class MCPEndpointExecutor(ToolExecutor):
     """MCP接入点工具执行器"""
 
+    _INTERNAL_BEDTIME_TOOLS = frozenset({"bedtime_plan", "bedtime_complete"})
+
     def __init__(self, conn):
         self.conn = conn
 
@@ -73,7 +75,7 @@ class MCPEndpointExecutor(ToolExecutor):
             return ActionResponse(action=Action.ERROR, response=str(e))
 
     def get_tools(self) -> Dict[str, ToolDefinition]:
-        """获取所有MCP接入点工具"""
+        """获取可直接供模型调用的MCP工具，隐藏故事播放的内部计划/完成工具。"""
         if (
             not hasattr(self.conn, "mcp_endpoint_client")
             or not self.conn.mcp_endpoint_client
@@ -87,7 +89,7 @@ class MCPEndpointExecutor(ToolExecutor):
             func_def = tool.get("function", {})
             tool_name = func_def.get("name", "")
 
-            if tool_name:
+            if tool_name and tool_name not in self._INTERNAL_BEDTIME_TOOLS:
                 tools[tool_name] = ToolDefinition(
                     name=tool_name, description=tool, tool_type=ToolType.MCP_ENDPOINT
                 )

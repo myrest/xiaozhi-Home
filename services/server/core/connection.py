@@ -1540,6 +1540,7 @@ class ConnectionHandler:
                         ),
                         "name": tool_call_data["name"],
                     },
+                    "thought_signature": tool_call_data.get("thought_signature"),
                     "type": "function",
                     "index": idx,
                 }
@@ -1583,6 +1584,7 @@ class ConnectionHandler:
                         ),
                         "name": tool_call_data["name"],
                     },
+                    "thought_signature": tool_call_data.get("thought_signature"),
                     "type": "function",
                     "index": idx,
                 }
@@ -1953,5 +1955,8 @@ class ConnectionHandler:
                 tool_calls_list[tool_index]["id"] = tool_call.id
             if tool_call.function.name:
                 tool_calls_list[tool_index]["name"] = tool_call.function.name
+            thought_signature = getattr(tool_call, "thought_signature", None)
+            if thought_signature is not None:
+                tool_calls_list[tool_index]["thought_signature"] = thought_signature
             if tool_call.function.arguments:
                 tool_calls_list[tool_index]["arguments"] += tool_call.function.arguments

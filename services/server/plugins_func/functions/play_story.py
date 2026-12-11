@@ -8,6 +8,7 @@ import math
 import os
 import subprocess
 import threading
+import traceback
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -34,7 +35,8 @@ play_story_function_desc = {
     "function": {
         "name": "play_story",
         "description": (
-            "播放故事資料夾中的本機音檔時呼叫；先用 bedtime_library 確認有多層目錄的系列，再選實際子目錄。"
+            "播放故事資料夾中的本機音檔時呼叫；實際播放必須呼叫 play_story，不能只呼叫 bedtime_plan 或 bedtime_complete。"
+            "可先用 bedtime_library 確認多層目錄系列，再選實際子目錄。"
             "不要用於歌曲（歌曲使用 play_music），也不要把「講個故事」的生成式故事誤當成播放檔案。"
         ),
         "parameters": {
@@ -44,7 +46,7 @@ play_story_function_desc = {
                 "minutes": {"type": "number", "exclusiveMinimum": 0},
                 "count": {"type": "integer", "minimum": 1},
                 "start_episode": {"type": "integer", "minimum": 0},
-                "bedtime": {"type": "boolean", "description": "故事後播放睡覺音樂；省略時為 true"},
+                "bedtime": {"type": "boolean", "description": "故事後是否播放睡覺音樂；省略時為 false"},
                 "sleep_volume": {"type": "integer", "minimum": 0, "maximum": 100},
                 "mode": {"type": "string", "enum": ["start", "append", "replace"]},
             },
@@ -172,12 +174,28 @@ class StoryPlayback:
             raise StoryPlaybackError("故事資料服務尚未連線")
         try:
             result = await call_mcp_endpoint_tool(client, tool_name, arguments)
-            return json.loads(result) if isinstance(result, str) else result
         except Exception as exc:
             self.conn.logger.bind(tag=TAG).warning(
                 f"故事 MCP 工具 {tool_name} 呼叫失敗：{type(exc).__name__}"
             )
             raise StoryPlaybackError("無法取得故事播放資料，請稍後再試") from exc
+
+        if not isinstance(result, str):
+            return result
+        try:
+            return json.loads(result)
+        except json.JSONDecodeError as exc:
+            message = result.strip()
+            prefix = "Choose a subdirectory under "
+            if message.startswith(prefix):
+                directory, separator, choices = message[len(prefix):].partition(": ")
+                if separator and choices:
+                    raise StoryPlaybackError(
+                        f"「{directory}」是分類目錄，請指定要播放的子系列：{choices}"
+                    ) from exc
+            raise StoryPlaybackError(
+                f"故事資料服務回覆：{message or '無法識別的回應'}"
+            ) from exc
 
     def _plan_items(self, plan: Any, bedtime: bool) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
         if not isinstance(plan, dict):
@@ -263,7 +281,7 @@ class StoryPlayback:
         minutes: float = 30,
         count: int | None = None,
         start_episode: int | None = None,
-        bedtime: bool = True,
+        bedtime: bool = False,
         sleep_volume: int = 50,
         mode: str = "start",
     ) -> ActionResponse:
@@ -744,7 +762,7 @@ class StoryPlayback:
                 self._current = None
                 self._process = None
             self.conn.logger.bind(tag=TAG).error(
-                f"故事播放失敗：{type(exc).__name__}"
+                f"故事播放失敗：{type(exc).__name__}: {exc}\n{traceback.format_exc()}"
             )
             self._run_on_loop(self._announce_stream_error(sentence_id), timeout=10.0)
 
@@ -812,7 +830,7 @@ async def play_story(
     minutes: float = 30,
     count: int | None = None,
     start_episode: int | None = None,
-    bedtime: bool = True,
+    bedtime: bool = False,
     sleep_volume: int = 50,
     mode: str = "start",
 ):
