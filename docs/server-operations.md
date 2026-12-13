@@ -48,6 +48,8 @@ The server tree is linked to upstream `f7374a34765c994c5532e5b4141bb34117f19967`
 
 Configure the official remote once per clone: `git remote add upstream https://github.com/xinnan-tech/xiaozhi-esp32-server.git`. With a clean working tree, run `./sync-upstream.sh` to fetch and merge upstream server history. A conflict leaves the merge for review; use `git merge --abort` to cancel it. A successful merge changes source only: run focused checks, then rebuild and deploy separately. To roll back a deployed update, restore the previous tested image or revert the merge commit and rebuild.
 
+When the upstream server tree is unchanged and its last integrated split commit is still in the current history, sync exits without scanning subtree history. Successful merges cache their upstream and split commits in local Git refs. If the server tree changes, subtree history is still scanned; conflicts do not advance the cache.
+
 ## Gemini tool-call failures
 
 The server's Gemini provider uses `google-genai==2.24.0` and preserves each tool call's `thought_signature` when replaying the tool result. Keep the SDK pin in `services/server/requirements.txt` and `deploy/Dockerfile.server` aligned.
